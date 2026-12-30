@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: SnapVault serverless backend managed with AWS SAM
+
+Parameters:
+  UploadsBucketName:
+    Type: String
+    Default: snapvault-uploads-chitti-sam
+    Description: Globally unique name for the uploads S3 bucket
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 10
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref PhotosTable
+        BUCKET_NAME: !Ref UploadsBucketName
+
+Resources:
+  PhotosTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: snapvault-photos-sam
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: photo_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: photo_id
+          KeyType: HASH
+
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref UploadsBucketName
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ['*']
+            AllowedMethods: [PUT, GET]
+            AllowedOrigins: ['*']
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeletePhotosAfter30Days
+            Status: Enabled
+            ExpirationInDays: 30
+
+  SnapVaultApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - '*'
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - '*'
+
+  RecordPhotoFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: record_photo/
+      Handler: app.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PhotosTable
+        - S3ReadPolicy:
+            BucketName: !Ref UploadsBucketName
+      Events:
+        PhotoUploadEvent:
+          Type: S3
+          Properties:
+            Bucket: !Ref UploadsBucket
+            Events: s3:ObjectCreated:*
+
+  GetUploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: get_upload_url/
+      Handler: app.lambda_handler
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref UploadsBucketName
+      Events:
+        UploadUrlApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SnapVaultApi
+            Path: /upload-url
+            Method: POST
+
+  ListPhotosFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: list_photos/
+      Handler: app.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PhotosTable
+        - S3ReadPolicy:
+            BucketName: !Ref UploadsBucketName
+      Events:
+        ListPhotosApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SnapVaultApi
+            Path: /photos
+            Method: GET
+
+Outputs:
+  ApiUrl:
+    Description: HTTP API endpoint URL for SnapVault frontend
+    Value: !Sub "https://${SnapVaultApi}.execute-api.${AWS::Region}.amazonaws.com"
+  BucketName:
+    Description: Uploads S3 Bucket Name
+    Value: !Ref UploadsBucket
